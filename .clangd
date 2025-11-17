@@ -1,0 +1,2 @@
+CompileFlags:
+  Add: [-fopenmp, -std=c99, -Iinclude]
