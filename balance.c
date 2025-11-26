@@ -14,9 +14,6 @@
 #define DEBUG 0
 #endif
 
-#define WALLET_NAME "wallet_069"
-#define EXTENDED_PRIVATE_KEY "REDACTED"
-
 #define ONE_MB 1024 * 1024
 
 /**
@@ -199,7 +196,7 @@ void recoverWalletState() {
 	printf("%s %.8f", WALLET_NAME, balance);
 }
 
-int main(void) {
+int main() {
 #if DEBUG
 	DecodedBase58 decodedTprv = decodeBase58(EXTENDED_PRIVATE_KEY);
 

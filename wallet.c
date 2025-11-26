@@ -11,6 +11,9 @@
 
 #include "helpers.c"
 
+#define WALLET_NAME "wallet_069"
+#define EXTENDED_PRIVATE_KEY "REDACTED"
+
 #define BASE58_ALPHABET "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 #define BASE58_ALPHABET_LEN 58
 
