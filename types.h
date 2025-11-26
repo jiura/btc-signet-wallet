@@ -1,3 +1,6 @@
+#ifndef TYPES_H
+#define TYPES_H
+
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -42,3 +45,5 @@ typedef struct {
 	uint32 index;
 	bool   hardened;
 } TupleIndexHardened;
+
+#endif
