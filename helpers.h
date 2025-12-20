@@ -1,4 +1,9 @@
+#ifndef HELPERS_H
+#define HELPERS_H
+
 #include <stdio.h>
+
+#include "types.h"
 
 void printBytesInHex(byte *bytes, size_t len) {
 	for (int i = 0; i < len; ++i) printf("%02x ", bytes[i]);
@@ -28,3 +33,4 @@ static void hexStringToBytes(const char *hex, byte *out, size_t out_len) {
 	}
 }
 
+#endif

@@ -1,200 +1,8 @@
-#include <omp.h>
-#include <stdlib.h>
-#include <string.h>
-
-#include "yyjson.h"
-
-#include "types.h"
-
-#include "wpset.c"
 #include "wallet.c"
-#include "cli.c"
 
 #if !defined(DEBUG)
 #define DEBUG 0
 #endif
-
-#define ONE_MB 1024 * 1024
-
-/**
- * Looks for balance in transactions within block's JSON for
- * all specified witnessPrograms.
- *
- * Balance is incremented from within function, so it takes
- * a pointer to double.
- */
-void updateBalFromBlockJson(char	   *wpSet[WPSET_CAP],
-							double	   *balance,
-							const char *blockJson) {
-	// Parse the JSON with yyjson
-	yyjson_doc *doc = yyjson_read(blockJson, strlen(blockJson), 0);
-	if (!doc) {
-		fprintf(stderr, "Error: couldn't parse JSON\n");
-		exit(EXIT_FAILURE);
-	}
-
-	// Get the root object
-	yyjson_val *root = yyjson_doc_get_root(doc);
-
-	// Extract "tx" array from the root object
-	yyjson_val *txArr = yyjson_obj_get(root, "tx");
-	if (!yyjson_is_arr(txArr)) {
-		fprintf(stderr, "Error: tx is not an array on JSON root\n");
-		yyjson_doc_free(doc);
-		exit(EXIT_FAILURE);
-	}
-
-	size_t		txIndex, txMax;
-	yyjson_val *txItem;
-
-	double tmpBalance = 0;
-
-	yyjson_arr_foreach(txArr, txIndex, txMax, txItem) {
-		/* Handle vins (- balance) */
-		yyjson_val *vinArr = yyjson_obj_get(txItem, "vin");
-		if (!yyjson_is_arr(vinArr)) {
-			fprintf(stderr, "Error: vin is not an array on JSON root.tx[%lu]\n", txIndex);
-			yyjson_doc_free(doc);
-			exit(EXIT_FAILURE);
-		}
-
-		size_t		vinIndex, vinMax;
-		yyjson_val *vinItem;
-
-		yyjson_arr_foreach(vinArr, vinIndex, vinMax, vinItem) {
-			yyjson_val *prevout		 = yyjson_obj_get(vinItem, "prevout");
-			yyjson_val *value		 = yyjson_obj_get(prevout, "value");
-			yyjson_val *scriptPubKey = yyjson_obj_get(prevout, "scriptPubKey");
-
-			if (!yyjson_is_num(value) || !yyjson_is_obj(scriptPubKey)) {
-				continue;  // Some tx don't have these in their vin
-			}
-
-			yyjson_val *hex = yyjson_obj_get(scriptPubKey, "hex");
-			if (!yyjson_is_str(hex)) {
-				fprintf(stderr, "Error: invalid type for root.tx[%lu].vin[%lu].scriptPubKey.hex\n", txIndex, vinIndex);
-				yyjson_doc_free(doc);
-				exit(EXIT_FAILURE);
-			}
-
-			const char *hexValue = yyjson_get_str(hex);
-
-			// Check if witness program is one of mine
-			// Remove value from balance if so
-			if (wpset_contains(wpSet, hexValue)) {
-				tmpBalance -= yyjson_get_real(value);
-			}
-		}
-
-		/* Handle vouts (+ balance) */
-		yyjson_val *voutArr = yyjson_obj_get(txItem, "vout");
-		if (!yyjson_is_arr(voutArr)) {
-			fprintf(stderr, "Error: vout is not an array on JSON root.tx[%lu]\n", txIndex);
-			yyjson_doc_free(doc);
-			exit(EXIT_FAILURE);
-		}
-
-		size_t		voutIndex, voutMax;
-		yyjson_val *voutItem;
-		yyjson_arr_foreach(voutArr, voutIndex, voutMax, voutItem) {
-			yyjson_val *value		 = yyjson_obj_get(voutItem, "value");
-			yyjson_val *scriptPubKey = yyjson_obj_get(voutItem, "scriptPubKey");
-
-			if (!yyjson_is_num(value) || !yyjson_is_obj(scriptPubKey)) {
-				fprintf(stderr, "Error: invalid type for value or scriptPubKey (root.txid[%lu].vin[%lu])\n", txIndex, voutIndex);
-				yyjson_doc_free(doc);
-				exit(EXIT_FAILURE);
-			}
-
-			yyjson_val *hex = yyjson_obj_get(scriptPubKey, "hex");
-			if (!yyjson_is_str(hex)) {
-				fprintf(stderr, "Error: invalid type for root.tx[%lu].vout[%lu].scriptPubKey.hex\n", txIndex, voutIndex);
-				yyjson_doc_free(doc);
-				exit(EXIT_FAILURE);
-			}
-
-			const char *hexValue = yyjson_get_str(hex);
-
-			// Check if witness program is one of mine
-			// Remove value from balance if so
-			if (wpset_contains(wpSet, hexValue)) {
-				tmpBalance += yyjson_get_real(value);
-			}
-		}
-	}
-
-#pragma omp critical
-	*balance += tmpBalance;
-
-	// Free the JSON document
-	yyjson_doc_free(doc);
-}
-
-void recoverWalletState() {
-	DecodedBase58 decodedTprv = decodeBase58(EXTENDED_PRIVATE_KEY);
-
-	DeserializedKey deserializedKey = deserializeKey(decodedTprv.bytes, decodedTprv.len);
-
-	free(decodedTprv.bytes);
-
-	byte *privateKey = deserializedKey.keyData + 1;
-
-	ChildKey *walletPrivs	 = getWalletPrivs(privateKey, deserializedKey.chainCode);
-	size_t	  walletPrivsLen = MAX_CHILDREN_KEYS;
-
-	byte *pubKey = malloc(PUB_KEY_COMPRESSED_LEN);
-	byte *wp	 = malloc(P2WPKH_WITNESS_PROGRAM_NUM_BYTES);
-
-	char *wpSet[WPSET_CAP];
-	wpset_init(wpSet);
-
-	char witnessHexString[P2WPKH_WITNESS_PROGRAM_NUM_BYTES * 2 + 1];
-
-	for (size_t i = 0; i < walletPrivsLen; ++i) {
-		getPubFromPriv(walletPrivs[i].key, pubKey);
-
-		getP2WPKHProgram(pubKey, 0, &wp);  // Version is always 0 for P2WPKH
-		bytesToHexString(wp, P2WPKH_WITNESS_PROGRAM_NUM_BYTES, witnessHexString);
-
-		int insertResult = wpset_insert(wpSet, witnessHexString);
-		if (insertResult != 1) {
-			fprintf(stderr, "Error: wpset_insert returned status %d for %s", insertResult, witnessHexString);
-			exit(EXIT_FAILURE);
-		}
-	}
-
-	free(pubKey);
-	free(wp);
-
-	double balance = 0;
-
-	uint16 finalBlock = 310;
-#pragma omp parallel for
-	for (uint16 block = 0; block <= finalBlock; ++block) {
-		char *result = malloc(ONE_MB);
-		char  blockHash[BITCOIN_BLOCK_HASH_HEX_NUM_BYTES + 1];
-
-		char cmd[512];
-		sprintf(cmd, "getblockhash %d", block);
-		bcli(cmd, &result, 512);
-
-		memcpy(blockHash, result, BITCOIN_BLOCK_HASH_HEX_NUM_BYTES);
-		blockHash[BITCOIN_BLOCK_HASH_HEX_NUM_BYTES] = '\0';
-		sprintf(cmd, "getblock %s 3", blockHash);
-
-		bcli(cmd, &result, ONE_MB);
-
-		updateBalFromBlockJson(wpSet, &balance, result);
-
-		free(result);
-	}
-
-	// Cleanup
-	wpset_free(wpSet);
-	free(walletPrivs);
-
-	printf("%s %.8f", WALLET_NAME, balance);
-}
 
 int main() {
 #if DEBUG
@@ -304,7 +112,14 @@ int main() {
 		printf("\n\n");
 	}
 #else
-	recoverWalletState();
+	uint64 balance = recoverBalanceForFirst2kChildren();
+
+	char buf[32];
+	if (satsUint64ToBtcStr(balance, buf, sizeof buf) != 0) {
+		exit(EXIT_FAILURE);
+	}
+
+	printf("%s %s", WALLET_NAME, buf);
 #endif
 	return 0;
 }

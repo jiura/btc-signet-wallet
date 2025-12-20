@@ -1,3 +1,6 @@
+#ifndef CLI_H
+#define CLI_H
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -96,3 +99,4 @@ void bcli(const char *cmd, char **result, ssize_t bufferSize) {
 	}
 }
 
+#endif

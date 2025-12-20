@@ -19,8 +19,10 @@ typedef unsigned char byte;	 // For actual byte representation
 typedef unsigned char	   uint8;
 typedef unsigned short int uint16;
 typedef unsigned int	   uint32;
+typedef unsigned long int  uint64;
 
 typedef short int int16;
+typedef long int  int64;
 
 typedef struct {
 	byte  *bytes;

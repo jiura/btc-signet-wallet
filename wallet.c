@@ -1,4 +1,12 @@
+#include <ctype.h>
+#include <omp.h>
+#include <stdlib.h>
+#include <string.h>
+
 #include "types.h"
+#include "cli.h"
+#include "helpers.h"
+#include "wpset.h"
 
 #include "openssl/bn.h"
 #include "openssl/ec.h"
@@ -7,9 +15,9 @@
 #include "openssl/ripemd.h"
 #include "openssl/sha.h"
 
-#include "secp256k1.h"
+#include "yyjson.h"
 
-#include "helpers.c"
+#include "secp256k1.h"
 
 #define WALLET_NAME "wallet_069"
 #define EXTENDED_PRIVATE_KEY "REDACTED"
@@ -33,6 +41,8 @@
 #else
 #define MAX_CHILDREN_KEYS 2000
 #endif
+
+#define ONE_MB 1024 * 1024
 
 DecodedBase58 decodeBase58(const char *base58String) {
 	BIGNUM *base10Result = BN_new();
@@ -402,3 +412,294 @@ void getP2WPKHProgram(byte *pubKey, byte version, byte **result) {
 	memcpy(*result + 2, ripemd160Hash, RIPEMD160_DIGEST_LENGTH);
 }
 
+int btcStrToSatsUint64(const char *s, uint64 *out) {
+	if (!s || !out)
+		return -1;
+
+	const uint64 SAT	 = 100000000ULL;
+	uint64		 intPart = 0, fractPart = 0;
+	int			 fracDigits = 0;
+
+	while (isdigit((unsigned char)*s)) {
+		intPart = intPart * 10 + (*s++ - '0');
+	}
+
+	if (*s == '.') {
+		++s;
+
+		while (isdigit((unsigned char)*s) && fracDigits < 8) {
+			fractPart = fractPart * 10 + (*s++ - '0');
+			fracDigits++;
+		}
+
+		int extra = 0, next = 0;
+
+		while (isdigit((unsigned char)*s)) {
+			if (!extra)
+				next = *s - '0';
+
+			extra = 1;
+			++s;
+		}
+
+		for (; fracDigits < 8; fracDigits++)
+			fractPart *= 10;
+
+		if (extra && next >= 5) {
+			++fractPart;
+
+			if (fractPart >= SAT) {
+				fractPart = 0;
+				++intPart;
+			}
+		}
+	}
+
+	while (*s) {
+		if (!isspace((unsigned char)*s))
+			return -1;
+
+		++s;
+	}
+
+	if (intPart > UINT64_MAX / SAT) return -1;
+	uint64 total = intPart * SAT;
+
+	if (total > UINT64_MAX - fractPart) return -1;
+	total += fractPart;
+
+	*out = total;
+
+	return 0;
+}
+
+int satsUint64ToBtcStr(uint64 sats, char *buf, size_t bufsz) {
+	if (!buf || bufsz == 0)
+		return -1;
+
+	const uint64_t SAT = 100000000ULL;
+
+	uint64 intPart	 = sats / SAT;
+	uint64 fractPart = sats % SAT;
+
+	int required = snprintf(NULL, 0, "%" PRIu64 ".%08" PRIu64, intPart, fractPart) + 1;
+
+	if ((size_t)required > bufsz)
+		return -1;
+
+	snprintf(buf, bufsz, "%" PRIu64 ".%08" PRIu64, intPart, fractPart);
+
+	return 0;
+}
+
+/**
+ * Looks for balance in transactions within block's JSON for
+ * all specified witnessPrograms.
+ *
+ * Balance is incremented from within function, so it takes
+ * a pointer to double.
+ */
+void updateBalFromBlockJson(char	   *wpSet[WPSET_CAP],
+							uint64	   *posBalance,
+							uint64	   *negBalance,
+							const char *blockJson) {
+	// Parse the JSON with yyjson
+	yyjson_doc *doc = yyjson_read(blockJson, strlen(blockJson), 0);
+	if (!doc) {
+		fprintf(stderr, "Error: couldn't parse JSON\n");
+		exit(EXIT_FAILURE);
+	}
+
+	// Get the root object
+	yyjson_val *root = yyjson_doc_get_root(doc);
+
+	// Extract "tx" array from the root object
+	yyjson_val *txArr = yyjson_obj_get(root, "tx");
+	if (!yyjson_is_arr(txArr)) {
+		fprintf(stderr, "Error: tx is not an array on JSON root\n");
+		yyjson_doc_free(doc);
+		exit(EXIT_FAILURE);
+	}
+
+	size_t		txIndex, txMax;
+	yyjson_val *txItem;
+
+	uint64 tmpPosBalance = 0, tmpNegBalance = 0, tmpSats;
+
+	yyjson_arr_foreach(txArr, txIndex, txMax, txItem) {
+		/* Handle vins (- balance) */
+		yyjson_val *vinArr = yyjson_obj_get(txItem, "vin");
+		if (!yyjson_is_arr(vinArr)) {
+			fprintf(stderr, "Error: vin is not an array on JSON root.tx[%lu]\n", txIndex);
+			yyjson_doc_free(doc);
+			exit(EXIT_FAILURE);
+		}
+
+		size_t		vinIndex, vinMax;
+		yyjson_val *vinItem;
+
+		yyjson_arr_foreach(vinArr, vinIndex, vinMax, vinItem) {
+			yyjson_val *prevout		 = yyjson_obj_get(vinItem, "prevout");
+			yyjson_val *value		 = yyjson_obj_get(prevout, "value");
+			yyjson_val *scriptPubKey = yyjson_obj_get(prevout, "scriptPubKey");
+
+			if (!yyjson_is_num(value) || !yyjson_is_obj(scriptPubKey)) {
+				continue;  // Some tx don't have these in their vin
+			}
+
+			yyjson_val *hex = yyjson_obj_get(scriptPubKey, "hex");
+			if (!yyjson_is_str(hex)) {
+				fprintf(stderr, "Error: invalid type for root.tx[%lu].vin[%lu].scriptPubKey.hex\n", txIndex, vinIndex);
+				yyjson_doc_free(doc);
+				exit(EXIT_FAILURE);
+			}
+
+			const char *hexValue = yyjson_get_str(hex);
+
+			// Check if witness program is one of mine
+			// Remove value from balance if so
+			if (wpset_contains(wpSet, hexValue)) {
+				char buf[32];
+
+				double tmpVal = yyjson_get_real(value);
+
+				snprintf(buf, sizeof buf, "%.17g", tmpVal);
+
+				if (btcStrToSatsUint64(buf, &tmpSats) != 0) {
+					fprintf(stderr, "Error: couldn't convert BTC to SATs for root.tx[%lu].vin[%lu]\n", txIndex, vinIndex);
+					exit(EXIT_FAILURE);
+				}
+
+				tmpNegBalance += tmpSats;
+			}
+		}
+
+		/* Handle vouts (+ balance) */
+		yyjson_val *voutArr = yyjson_obj_get(txItem, "vout");
+		if (!yyjson_is_arr(voutArr)) {
+			fprintf(stderr, "Error: vout is not an array on JSON root.tx[%lu]\n", txIndex);
+			yyjson_doc_free(doc);
+			exit(EXIT_FAILURE);
+		}
+
+		size_t		voutIndex, voutMax;
+		yyjson_val *voutItem;
+		yyjson_arr_foreach(voutArr, voutIndex, voutMax, voutItem) {
+			yyjson_val *value		 = yyjson_obj_get(voutItem, "value");
+			yyjson_val *scriptPubKey = yyjson_obj_get(voutItem, "scriptPubKey");
+
+			if (!yyjson_is_num(value) || !yyjson_is_obj(scriptPubKey)) {
+				fprintf(stderr, "Error: invalid type for value or scriptPubKey (root.txid[%lu].vin[%lu])\n", txIndex, voutIndex);
+				yyjson_doc_free(doc);
+				exit(EXIT_FAILURE);
+			}
+
+			yyjson_val *hex = yyjson_obj_get(scriptPubKey, "hex");
+			if (!yyjson_is_str(hex)) {
+				fprintf(stderr, "Error: invalid type for root.tx[%lu].vout[%lu].scriptPubKey.hex\n", txIndex, voutIndex);
+				yyjson_doc_free(doc);
+				exit(EXIT_FAILURE);
+			}
+
+			const char *hexValue = yyjson_get_str(hex);
+
+			// Check if witness program is one of mine
+			// Remove value from balance if so
+			if (wpset_contains(wpSet, hexValue)) {
+				char buf[32];
+
+				double tmpVal = yyjson_get_real(value);
+
+				snprintf(buf, sizeof buf, "%.17g", tmpVal);
+
+				if (btcStrToSatsUint64(buf, &tmpSats) != 0) {
+					fprintf(stderr, "Error: couldn't convert BTC to SATs for root.tx[%lu].vout[%lu]\n", txIndex, voutIndex);
+					exit(EXIT_FAILURE);
+				}
+
+				tmpPosBalance += tmpSats;
+			}
+		}
+	}
+
+#pragma omp critical
+	{
+		*posBalance += tmpPosBalance;
+		*negBalance += tmpNegBalance;
+	}
+
+	// Free the JSON document
+	yyjson_doc_free(doc);
+}
+
+uint64 recoverBalanceForFirst2kChildren() {
+	DecodedBase58 decodedTprv = decodeBase58(EXTENDED_PRIVATE_KEY);
+
+	DeserializedKey deserializedKey = deserializeKey(decodedTprv.bytes, decodedTprv.len);
+
+	free(decodedTprv.bytes);
+
+	byte *privateKey = deserializedKey.keyData + 1;
+
+	ChildKey *walletPrivs	 = getWalletPrivs(privateKey, deserializedKey.chainCode);
+	size_t	  walletPrivsLen = MAX_CHILDREN_KEYS;
+
+	byte *pubKey = malloc(PUB_KEY_COMPRESSED_LEN);
+	byte *wp	 = malloc(P2WPKH_WITNESS_PROGRAM_NUM_BYTES);
+
+	char *wpSet[WPSET_CAP];
+	wpset_init(wpSet);
+
+	char witnessHexString[P2WPKH_WITNESS_PROGRAM_NUM_BYTES * 2 + 1];
+
+	for (size_t i = 0; i < walletPrivsLen; ++i) {
+		getPubFromPriv(walletPrivs[i].key, pubKey);
+
+		getP2WPKHProgram(pubKey, 0, &wp);  // Version is always 0 for P2WPKH
+		bytesToHexString(wp, P2WPKH_WITNESS_PROGRAM_NUM_BYTES, witnessHexString);
+
+		int insertResult = wpset_insert(wpSet, witnessHexString);
+		if (insertResult != 1) {
+			fprintf(stderr, "Error: wpset_insert returned status %d for %s", insertResult, witnessHexString);
+			exit(EXIT_FAILURE);
+		}
+	}
+
+	free(pubKey);
+	free(wp);
+
+	uint64 posBalance = 0;
+	uint64 negBalance = 0;
+
+	uint16 finalBlock = 310;
+#pragma omp parallel for
+	for (uint16 block = 0; block <= finalBlock; ++block) {
+		char *result = malloc(ONE_MB);
+		char  blockHash[BITCOIN_BLOCK_HASH_HEX_NUM_BYTES + 1];
+
+		char cmd[512];
+		sprintf(cmd, "getblockhash %d", block);
+		bcli(cmd, &result, 512);
+
+		memcpy(blockHash, result, BITCOIN_BLOCK_HASH_HEX_NUM_BYTES);
+		blockHash[BITCOIN_BLOCK_HASH_HEX_NUM_BYTES] = '\0';
+		sprintf(cmd, "getblock %s 3", blockHash);
+
+		bcli(cmd, &result, ONE_MB);
+
+		updateBalFromBlockJson(wpSet, &posBalance, &negBalance, result);
+
+		free(result);
+	}
+
+	// Cleanup
+	wpset_free(wpSet);
+	free(walletPrivs);
+
+	if (negBalance > posBalance) {
+		fprintf(stderr, "Error: unexpected negative balance\n");
+		exit(EXIT_FAILURE);
+	}
+
+	return posBalance - negBalance;
+}

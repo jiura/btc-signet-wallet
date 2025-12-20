@@ -1,3 +1,6 @@
+#ifndef WPSET_H
+#define WPSET_H
+
 /* A simple set tailor-made for the 2000 witness programs */
 
 #include <stdint.h>
@@ -79,3 +82,5 @@ void wpset_free(char *set[WPSET_CAP]) {
 		set[i] = NULL;
 	}
 }
+
+#endif

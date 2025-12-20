@@ -1,0 +1,9 @@
+# C
+mkdir -p ./bin
+# Compile with debug info
+# gcc -DDEBUG -DPLATFORM_LINUX -fopenmp -std=c99 -o ./bin/balance -I./include -L./lib ./balance.c -lcrypto -lsecp256k1 -lyyjson && \
+# Compile without debug info
+gcc -DPLATFORM_LINUX -std=c99 -fopenmp -O2 -march=native -flto -fomit-frame-pointer -o ./bin/balance \
+	-I./include -L./lib -w ./balance.c -lcrypto -lsecp256k1 -lyyjson && \
+./bin/balance
+rm -rf ./bin/
