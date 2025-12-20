@@ -1,7 +1,15 @@
+#include "wpset.h"
+
 #include "wallet.c"
 
 #if !defined(DEBUG)
 #define DEBUG 0
+#endif
+
+#if DEBUG
+#define MAX_CHILDREN_KEYS 5
+#else
+#define MAX_CHILDREN_KEYS 2000
 #endif
 
 int main() {
@@ -112,12 +120,26 @@ int main() {
 		printf("\n\n");
 	}
 #else
-	uint64 balance = recoverBalanceForFirst2kChildren();
+	ChildKey *walletPrivs;
+	if (getWalletPrivsForFirstNChildren(&walletPrivs, MAX_CHILDREN_KEYS) != 0) {
+		exit(EXIT_FAILURE);
+	}
+
+	char *wpSet[WPSET_CAP];
+	if (createWpSet(walletPrivs, MAX_CHILDREN_KEYS, &wpSet) != 0) {
+		exit(EXIT_FAILURE);
+	}
+
+	uint64 balance = recoverBalanceForWitnessPrograms(wpSet);
 
 	char buf[32];
 	if (satsUint64ToBtcStr(balance, buf, sizeof buf) != 0) {
 		exit(EXIT_FAILURE);
 	}
+
+	// Cleanup
+	free(walletPrivs);
+	wpset_free(wpSet);
 
 	printf("%s %s", WALLET_NAME, buf);
 #endif

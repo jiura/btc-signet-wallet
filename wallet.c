@@ -36,12 +36,6 @@
 
 #define BITCOIN_BLOCK_HASH_HEX_NUM_BYTES 64	 // It is 32 bytes, but is represented by a hex string with 64
 
-#if DEBUG
-#define MAX_CHILDREN_KEYS 5
-#else
-#define MAX_CHILDREN_KEYS 2000
-#endif
-
 #define ONE_MB 1024 * 1024
 
 DecodedBase58 decodeBase58(const char *base58String) {
@@ -372,8 +366,8 @@ ChildKey derivePrivChild(byte parentKeyData[32], byte chainCode[32], uint32 inde
 }
 
 // Expects parentKey in 32 bytes
-ChildKey *getWalletPrivs(byte *parentKey, byte *chainCode) {
-	ChildKey *walletPrivs = malloc(sizeof(*walletPrivs) * MAX_CHILDREN_KEYS);
+ChildKey *getWalletPrivs(byte *parentKey, byte *chainCode, size_t numOfChildKeys) {
+	ChildKey *walletPrivs = malloc(sizeof(*walletPrivs) * numOfChildKeys);
 
 	/* m/84' */
 	ChildKey child0 = derivePrivChild(parentKey, chainCode, 84, true);
@@ -388,7 +382,7 @@ ChildKey *getWalletPrivs(byte *parentKey, byte *chainCode) {
 	ChildKey child3 = derivePrivChild(child2.key, child2.chainCode, 0, false);
 
 	TupleIndexHardened path;
-	for (path.index = 0; path.index < MAX_CHILDREN_KEYS; ++path.index) {
+	for (path.index = 0; path.index < numOfChildKeys; ++path.index) {
 		path.hardened			= false;
 		walletPrivs[path.index] = derivePrivChild(child3.key,
 												  child3.chainCode,
@@ -632,7 +626,7 @@ void updateBalFromBlockJson(char	   *wpSet[WPSET_CAP],
 	yyjson_doc_free(doc);
 }
 
-uint64 recoverBalanceForFirst2kChildren() {
+int getWalletPrivsForFirstNChildren(ChildKey **out, size_t n) {
 	DecodedBase58 decodedTprv = decodeBase58(EXTENDED_PRIVATE_KEY);
 
 	DeserializedKey deserializedKey = deserializeKey(decodedTprv.bytes, decodedTprv.len);
@@ -641,14 +635,16 @@ uint64 recoverBalanceForFirst2kChildren() {
 
 	byte *privateKey = deserializedKey.keyData + 1;
 
-	ChildKey *walletPrivs	 = getWalletPrivs(privateKey, deserializedKey.chainCode);
-	size_t	  walletPrivsLen = MAX_CHILDREN_KEYS;
+	*out = getWalletPrivs(privateKey, deserializedKey.chainCode, n);
 
+	return 0;
+}
+
+int createWpSet(ChildKey *walletPrivs, size_t walletPrivsLen, char *(*out)[WPSET_CAP]) {
 	byte *pubKey = malloc(PUB_KEY_COMPRESSED_LEN);
 	byte *wp	 = malloc(P2WPKH_WITNESS_PROGRAM_NUM_BYTES);
 
-	char *wpSet[WPSET_CAP];
-	wpset_init(wpSet);
+	wpset_init(*out);
 
 	char witnessHexString[P2WPKH_WITNESS_PROGRAM_NUM_BYTES * 2 + 1];
 
@@ -658,7 +654,7 @@ uint64 recoverBalanceForFirst2kChildren() {
 		getP2WPKHProgram(pubKey, 0, &wp);  // Version is always 0 for P2WPKH
 		bytesToHexString(wp, P2WPKH_WITNESS_PROGRAM_NUM_BYTES, witnessHexString);
 
-		int insertResult = wpset_insert(wpSet, witnessHexString);
+		int insertResult = wpset_insert(*out, witnessHexString);
 		if (insertResult != 1) {
 			fprintf(stderr, "Error: wpset_insert returned status %d for %s", insertResult, witnessHexString);
 			exit(EXIT_FAILURE);
@@ -668,6 +664,10 @@ uint64 recoverBalanceForFirst2kChildren() {
 	free(pubKey);
 	free(wp);
 
+	return 0;
+}
+
+uint64 recoverBalanceForWitnessPrograms(char *wpSet[WPSET_CAP]) {
 	uint64 posBalance = 0;
 	uint64 negBalance = 0;
 
@@ -691,10 +691,6 @@ uint64 recoverBalanceForFirst2kChildren() {
 
 		free(result);
 	}
-
-	// Cleanup
-	wpset_free(wpSet);
-	free(walletPrivs);
 
 	if (negBalance > posBalance) {
 		fprintf(stderr, "Error: unexpected negative balance\n");
