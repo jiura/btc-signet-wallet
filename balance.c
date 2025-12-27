@@ -1,4 +1,4 @@
-#include "wpset.h"
+#include "maps/wpmap.h"
 
 #include "wallet.c"
 
@@ -125,12 +125,12 @@ int main() {
 		exit(EXIT_FAILURE);
 	}
 
-	char *wpSet[WPSET_CAP];
-	if (createWpSet(walletPrivs, MAX_CHILDREN_KEYS, &wpSet) != 0) {
+	char *wpMap[WPMAP_CAP];
+	if (createWpMap(walletPrivs, MAX_CHILDREN_KEYS, &wpMap) != 0) {
 		exit(EXIT_FAILURE);
 	}
 
-	uint64 balance = recoverBalanceForWitnessPrograms(wpSet);
+	uint64 balance = recoverBalanceForWitnessPrograms(wpMap);
 
 	char buf[32];
 	if (satsUint64ToBtcStr(balance, buf, sizeof buf) != 0) {
@@ -139,7 +139,7 @@ int main() {
 
 	// Cleanup
 	free(walletPrivs);
-	wpset_free(wpSet);
+	wpmap_free(wpMap);
 
 	printf("%s %s", WALLET_NAME, buf);
 #endif

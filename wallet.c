@@ -6,7 +6,7 @@
 #include "types.h"
 #include "cli.h"
 #include "helpers.h"
-#include "wpset.h"
+#include "maps/wpmap.h"
 
 #include "openssl/bn.h"
 #include "openssl/ec.h"
@@ -192,7 +192,7 @@ byte *getPubFromPrivWithLib(byte *privKey) {
 	return compressedPubKey;
 }
 
-// Caller responsible for allocatin space (PUB_KEY_COMPRESSED_LEN) for result
+// Caller responsible for allocating space (PUB_KEY_COMPRESSED_LEN) for result
 void getPubFromPriv(byte *privKey, byte *result) {
 	EC_GROUP *curve;
 
@@ -395,7 +395,7 @@ ChildKey *getWalletPrivs(byte *parentKey, byte *chainCode, size_t numOfChildKeys
 }
 
 // Caller responsible for allocating space (P2WPKH_WITNESS_PROGRAM_NUM_BYTES) to result
-void getP2WPKHProgram(byte *pubKey, byte version, byte **result) {
+void getP2wpkhProgram(byte *pubKey, byte version, byte **result) {
 	byte sha256Hash[SHA256_DIGEST_LENGTH];
 	SHA256(pubKey, PUB_KEY_COMPRESSED_LEN, sha256Hash);
 
@@ -493,7 +493,7 @@ int satsUint64ToBtcStr(uint64 sats, char *buf, size_t bufsz) {
  * Balance is incremented from within function, so it takes
  * a pointer to double.
  */
-void updateBalFromBlockJson(char	   *wpSet[WPSET_CAP],
+void updateBalFromBlockJson(char	   *wpMap[WPMAP_CAP],
 							uint64	   *posBalance,
 							uint64	   *negBalance,
 							const char *blockJson) {
@@ -521,53 +521,6 @@ void updateBalFromBlockJson(char	   *wpSet[WPSET_CAP],
 	uint64 tmpPosBalance = 0, tmpNegBalance = 0, tmpSats;
 
 	yyjson_arr_foreach(txArr, txIndex, txMax, txItem) {
-		/* Handle vins (- balance) */
-		yyjson_val *vinArr = yyjson_obj_get(txItem, "vin");
-		if (!yyjson_is_arr(vinArr)) {
-			fprintf(stderr, "Error: vin is not an array on JSON root.tx[%lu]\n", txIndex);
-			yyjson_doc_free(doc);
-			exit(EXIT_FAILURE);
-		}
-
-		size_t		vinIndex, vinMax;
-		yyjson_val *vinItem;
-
-		yyjson_arr_foreach(vinArr, vinIndex, vinMax, vinItem) {
-			yyjson_val *prevout		 = yyjson_obj_get(vinItem, "prevout");
-			yyjson_val *value		 = yyjson_obj_get(prevout, "value");
-			yyjson_val *scriptPubKey = yyjson_obj_get(prevout, "scriptPubKey");
-
-			if (!yyjson_is_num(value) || !yyjson_is_obj(scriptPubKey)) {
-				continue;  // Some tx don't have these in their vin
-			}
-
-			yyjson_val *hex = yyjson_obj_get(scriptPubKey, "hex");
-			if (!yyjson_is_str(hex)) {
-				fprintf(stderr, "Error: invalid type for root.tx[%lu].vin[%lu].scriptPubKey.hex\n", txIndex, vinIndex);
-				yyjson_doc_free(doc);
-				exit(EXIT_FAILURE);
-			}
-
-			const char *hexValue = yyjson_get_str(hex);
-
-			// Check if witness program is one of mine
-			// Remove value from balance if so
-			if (wpset_contains(wpSet, hexValue)) {
-				char buf[32];
-
-				double tmpVal = yyjson_get_real(value);
-
-				snprintf(buf, sizeof buf, "%.17g", tmpVal);
-
-				if (btcStrToSatsUint64(buf, &tmpSats) != 0) {
-					fprintf(stderr, "Error: couldn't convert BTC to SATs for root.tx[%lu].vin[%lu]\n", txIndex, vinIndex);
-					exit(EXIT_FAILURE);
-				}
-
-				tmpNegBalance += tmpSats;
-			}
-		}
-
 		/* Handle vouts (+ balance) */
 		yyjson_val *voutArr = yyjson_obj_get(txItem, "vout");
 		if (!yyjson_is_arr(voutArr)) {
@@ -599,7 +552,7 @@ void updateBalFromBlockJson(char	   *wpSet[WPSET_CAP],
 
 			// Check if witness program is one of mine
 			// Remove value from balance if so
-			if (wpset_contains(wpSet, hexValue)) {
+			if (wpmap_contains(wpMap, hexValue)) {
 				char buf[32];
 
 				double tmpVal = yyjson_get_real(value);
@@ -612,6 +565,53 @@ void updateBalFromBlockJson(char	   *wpSet[WPSET_CAP],
 				}
 
 				tmpPosBalance += tmpSats;
+			}
+		}
+
+		/* Handle vins (- balance) */
+		yyjson_val *vinArr = yyjson_obj_get(txItem, "vin");
+		if (!yyjson_is_arr(vinArr)) {
+			fprintf(stderr, "Error: vin is not an array on JSON root.tx[%lu]\n", txIndex);
+			yyjson_doc_free(doc);
+			exit(EXIT_FAILURE);
+		}
+
+		size_t		vinIndex, vinMax;
+		yyjson_val *vinItem;
+
+		yyjson_arr_foreach(vinArr, vinIndex, vinMax, vinItem) {
+			yyjson_val *prevout		 = yyjson_obj_get(vinItem, "prevout");
+			yyjson_val *value		 = yyjson_obj_get(prevout, "value");
+			yyjson_val *scriptPubKey = yyjson_obj_get(prevout, "scriptPubKey");
+
+			if (!yyjson_is_num(value) || !yyjson_is_obj(scriptPubKey)) {
+				continue;  // Some tx don't have these in their vin
+			}
+
+			yyjson_val *hex = yyjson_obj_get(scriptPubKey, "hex");
+			if (!yyjson_is_str(hex)) {
+				fprintf(stderr, "Error: invalid type for root.tx[%lu].vin[%lu].scriptPubKey.hex\n", txIndex, vinIndex);
+				yyjson_doc_free(doc);
+				exit(EXIT_FAILURE);
+			}
+
+			const char *hexValue = yyjson_get_str(hex);
+
+			// Check if witness program is one of mine
+			// Remove value from balance if so
+			if (wpmap_contains(wpMap, hexValue)) {
+				char buf[32];
+
+				double tmpVal = yyjson_get_real(value);
+
+				snprintf(buf, sizeof buf, "%.17g", tmpVal);
+
+				if (btcStrToSatsUint64(buf, &tmpSats) != 0) {
+					fprintf(stderr, "Error: couldn't convert BTC to SATs for root.tx[%lu].vin[%lu]\n", txIndex, vinIndex);
+					exit(EXIT_FAILURE);
+				}
+
+				tmpNegBalance += tmpSats;
 			}
 		}
 	}
@@ -640,23 +640,26 @@ int getWalletPrivsForFirstNChildren(ChildKey **out, size_t n) {
 	return 0;
 }
 
-int createWpSet(ChildKey *walletPrivs, size_t walletPrivsLen, char *(*out)[WPSET_CAP]) {
+int createWpMap(ChildKey *walletPrivs, size_t walletPrivsLen, char *(*out)[WPMAP_CAP]) {
 	byte *pubKey = malloc(PUB_KEY_COMPRESSED_LEN);
 	byte *wp	 = malloc(P2WPKH_WITNESS_PROGRAM_NUM_BYTES);
 
-	wpset_init(*out);
+	wpmap_init(*out);
 
 	char witnessHexString[P2WPKH_WITNESS_PROGRAM_NUM_BYTES * 2 + 1];
 
 	for (size_t i = 0; i < walletPrivsLen; ++i) {
 		getPubFromPriv(walletPrivs[i].key, pubKey);
 
-		getP2WPKHProgram(pubKey, 0, &wp);  // Version is always 0 for P2WPKH
+		getP2wpkhProgram(pubKey, 0, &wp);  // Version is always 0 for P2WPKH
 		bytesToHexString(wp, P2WPKH_WITNESS_PROGRAM_NUM_BYTES, witnessHexString);
 
-		int insertResult = wpset_insert(*out, witnessHexString);
+		wpmap_value_t *mapVal	 = malloc(sizeof(*mapVal));
+		mapVal->derivationIndex = (uint32)i;
+
+		int insertResult = wpmap_insertWithValue(*out, witnessHexString, mapVal);
 		if (insertResult != 1) {
-			fprintf(stderr, "Error: wpset_insert returned status %d for %s", insertResult, witnessHexString);
+			fprintf(stderr, "Error: wpmap_insert returned status %d for %s", insertResult, witnessHexString);
 			exit(EXIT_FAILURE);
 		}
 	}
@@ -667,11 +670,12 @@ int createWpSet(ChildKey *walletPrivs, size_t walletPrivsLen, char *(*out)[WPSET
 	return 0;
 }
 
-uint64 recoverBalanceForWitnessPrograms(char *wpSet[WPSET_CAP]) {
+uint64 recoverBalanceForWitnessPrograms(char *wpMap[WPMAP_CAP]) {
 	uint64 posBalance = 0;
 	uint64 negBalance = 0;
 
 	uint16 finalBlock = 310;
+
 #pragma omp parallel for
 	for (uint16 block = 0; block <= finalBlock; ++block) {
 		char *result = malloc(ONE_MB);
@@ -687,7 +691,7 @@ uint64 recoverBalanceForWitnessPrograms(char *wpSet[WPSET_CAP]) {
 
 		bcli(cmd, &result, ONE_MB);
 
-		updateBalFromBlockJson(wpSet, &posBalance, &negBalance, result);
+		updateBalFromBlockJson(wpMap, &posBalance, &negBalance, result);
 
 		free(result);
 	}
