@@ -1,4 +1,3 @@
-.clangd
+bin/
+deps/
 tmp.json
-test-balance
-test-spend

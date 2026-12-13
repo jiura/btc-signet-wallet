@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../include/uthash.h"
+#include "uthash.h"
 
 #include "../types.h"
 
