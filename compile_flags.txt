@@ -1,0 +1,10 @@
+-xc
+-std=c99
+-fopenmp
+-DPLATFORM_LINUX
+-Wall
+-Wextra
+-Isrc
+-Ithird_party
+-Ithird_party/secp256k1/include
+-Wno-unused-function
